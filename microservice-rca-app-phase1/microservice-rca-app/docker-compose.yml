@@ -1,0 +1,118 @@
+version: "3.9"
+
+networks:
+  rca-net:
+    driver: bridge
+
+services:
+  # ---------- Tracing infrastructure ----------
+  jaeger:
+    image: jaegertracing/all-in-one:1.57
+    container_name: jaeger
+    environment:
+      - COLLECTOR_OTLP_ENABLED=true
+    ports:
+      - "16686:16686"   # Jaeger UI -> http://localhost:16686
+      - "4317:4317"     # OTLP gRPC (exposed to host for debugging, not required by services)
+    networks:
+      - rca-net
+
+  otel-collector:
+    image: otel/opentelemetry-collector-contrib:0.104.0
+    container_name: otel-collector
+    command: ["--config=/etc/otel-collector-config.yaml"]
+    volumes:
+      - ./otel-collector-config.yaml:/etc/otel-collector-config.yaml:ro
+    ports:
+      - "4319:4318"   # OTLP HTTP exposed to host for debugging (services use internal 4318)
+    depends_on:
+      - jaeger
+    networks:
+      - rca-net
+
+  # ---------- Application services ----------
+  api-gateway:
+    build: ./services/api-gateway
+    container_name: api-gateway
+    environment:
+      - SERVICE_NAME=api-gateway
+      - PORT=3000
+      - ORDER_SERVICE_URL=http://order-service:8001
+      - OTEL_EXPORTER_OTLP_ENDPOINT=http://otel-collector:4318
+    ports:
+      - "3000:3000"
+    depends_on:
+      - otel-collector
+      - order-service
+    networks:
+      - rca-net
+
+  order-service:
+    build: ./services/order-service
+    container_name: order-service
+    environment:
+      - SERVICE_NAME=order-service
+      - PORT=8001
+      - INVENTORY_SERVICE_URL=http://inventory-service:3002
+      - PAYMENT_SERVICE_URL=http://payment-service:8003
+      - NOTIFICATION_SERVICE_URL=http://notification-service:3004
+      - OTEL_EXPORTER_OTLP_ENDPOINT=http://otel-collector:4318
+    ports:
+      - "8001:8001"
+    depends_on:
+      - otel-collector
+    networks:
+      - rca-net
+
+  inventory-service:
+    build: ./services/inventory-service
+    container_name: inventory-service
+    environment:
+      - SERVICE_NAME=inventory-service
+      - PORT=3002
+      - FAILURE_RATE=0.05
+      - MIN_LATENCY_MS=10
+      - MAX_LATENCY_MS=80
+      - OTEL_EXPORTER_OTLP_ENDPOINT=http://otel-collector:4318
+    ports:
+      - "3002:3002"
+    depends_on:
+      - otel-collector
+    networks:
+      - rca-net
+
+  payment-service:
+    build: ./services/payment-service
+    container_name: payment-service
+    environment:
+      - SERVICE_NAME=payment-service
+      - PORT=8003
+      # Intentionally the "problem child" for the demo -> this is the root
+      # cause your ML pipeline should learn to point back to.
+      - FAILURE_RATE=0.35
+      - MIN_LATENCY_MS=50
+      - MAX_LATENCY_MS=600
+      - OTEL_EXPORTER_OTLP_ENDPOINT=http://otel-collector:4318
+    ports:
+      - "8003:8003"
+    depends_on:
+      - otel-collector
+    networks:
+      - rca-net
+
+  notification-service:
+    build: ./services/notification-service
+    container_name: notification-service
+    environment:
+      - SERVICE_NAME=notification-service
+      - PORT=3004
+      - FAILURE_RATE=0.05
+      - MIN_LATENCY_MS=10
+      - MAX_LATENCY_MS=50
+      - OTEL_EXPORTER_OTLP_ENDPOINT=http://otel-collector:4318
+    ports:
+      - "3004:3004"
+    depends_on:
+      - otel-collector
+    networks:
+      - rca-net
